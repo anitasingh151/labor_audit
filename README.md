@@ -23,6 +23,24 @@ exit
 python main.py YourFile.xlsx
 ```
 
+### Files in company subfolders
+
+Name the company to search its folder (`data/input/KLE/` and its subfolders):
+
+```bash
+python main.py CostOnAllActiveJobs.xlsx --company KLE
+# or
+COMPANY_CODE=KLE python main.py CostOnAllActiveJobs.xlsx
+```
+
+Only that company's folder is searched. If the file appears more than once inside it, type the subfolder path instead.
+
+Typing the path relative to `data/input` also works:
+
+```bash
+python main.py KLE/CostOnAllActiveJobs.xlsx
+```
+
 ### Auto-detect Run Description
 
 When you run the following command:

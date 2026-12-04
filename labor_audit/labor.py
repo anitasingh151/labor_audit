@@ -216,7 +216,103 @@ def jtd_production_new(
 
         return total_jtd_hours / total_jtd_quantity
 
-def labor_specs():
+# COST Only
+def erp_variance(projected_cost_erp, current_estimated_cost):
+    """Projected Cost ERP - Current Estimated Cost (blank values count as 0)"""
+    if pd.isna(projected_cost_erp):
+        projected_cost_erp = 0
+    if pd.isna(current_estimated_cost):
+        current_estimated_cost = 0
+    return projected_cost_erp - current_estimated_cost
+
+# COST Only: Projected Cost JSF
+LABOR_COST_TYPES = ("L",)
+
+
+def _num(value):
+    """Blank / NaN / non-numeric values count as 0."""
+    number = pd.to_numeric(value, errors="coerce")
+    return 0 if pd.isna(number) else number
+
+
+def over_threshold(estimated_hours, jtd_hours, threshold):
+    """Y if Est Hours = 0, or JTD Hours / Est Hours * 100 > threshold; else N."""
+    estimated_hours, jtd_hours = _num(estimated_hours), _num(jtd_hours)
+    if estimated_hours == 0:
+        return "Y"
+    return "Y" if jtd_hours / estimated_hours * 100 > threshold else "N"
+
+
+def effective_rate(over, estimated_hours, jtd_hours, jtd_actual_cost, current_estimated_cost, default_rate):
+    """
+    Y and JTD Hours <> 0  -> JTD Cost / JTD Hours
+    N and Est Hours <> 0  -> Est Cost / Est Hours
+    otherwise (or if the result is 0) -> default rate
+    """
+    estimated_hours, jtd_hours = _num(estimated_hours), _num(jtd_hours)
+    rate = default_rate
+    if over == "Y" and jtd_hours != 0:
+        rate = _num(jtd_actual_cost) / jtd_hours
+    elif over == "N" and estimated_hours != 0:
+        rate = _num(current_estimated_cost) / estimated_hours
+    return default_rate if rate == 0 else rate
+
+
+def projected_cost_jsf(cost_type, current_estimated_cost, jtd_actual_cost, committed_cost_excluded,
+                       local_projected_hours_at_complete, local_effective_rate):
+    """
+    Labor cost type: Projected Hours At Complete * Effective Rate
+    Other types: Est Cost >= 0 -> MAX(Est Cost, JTD Actual + Committed)
+                 Est Cost <  0 -> MIN(Est Cost, JTD Actual + Committed)
+    """
+    if str(cost_type).strip().upper() in LABOR_COST_TYPES:
+        return _num(local_projected_hours_at_complete) * _num(local_effective_rate)
+    estimated = _num(current_estimated_cost)
+    actual_plus_committed = _num(jtd_actual_cost) + _num(committed_cost_excluded)
+    if estimated >= 0:
+        return max(estimated, actual_plus_committed)
+    return min(estimated, actual_plus_committed)
+
+
+# COST Only
+def percent_of_estimated_cost(jtd_actual_cost, committed_cost_excluded, tc_cost_excluded, current_estimated_cost):
+    """
+    If Estimated Cost = 0 -> 0
+    Else (JTD Actual Cost + Committed Cost + TC Cost) / Estimated Cost   (a ratio, not x100)
+    """
+    estimated = _num(current_estimated_cost)
+    if estimated == 0:
+        return 0
+    return (_num(jtd_actual_cost) + _num(committed_cost_excluded) + _num(tc_cost_excluded)) / estimated
+
+
+# COST Only
+def project_cost_over_under(local_projected_cost_jsf, current_estimated_cost):
+    """Calculated Projected Cost JSF - Current Estimated Cost (blank values count as 0)"""
+    return _num(local_projected_cost_jsf) - _num(current_estimated_cost)
+
+
+# COST Only
+def local_tc_cost_excluded(tc_hours_excluded, jtd_hours, jtd_actual_cost,
+                           estimated_hours, current_estimated_cost, default_rate):
+    """
+    JTD Hours <> 0       -> TC Hours * (JTD Actual Cost / JTD Hours)
+    Else Est Hours <> 0  -> TC Hours * (Est Cost / Est Hours)
+    Else                 -> TC Hours * Default Hourly Cost
+    """
+    tc_hours, jtd_hours, estimated_hours = _num(tc_hours_excluded), _num(jtd_hours), _num(estimated_hours)
+    if jtd_hours != 0:
+        return tc_hours * (_num(jtd_actual_cost) / jtd_hours)
+    if estimated_hours != 0:
+        return tc_hours * (_num(current_estimated_cost) / estimated_hours)
+    return tc_hours * default_rate
+
+
+def labor_specs(threshold=THRESHOLD, default_rate=0):
+    """
+    threshold: project threshold for projected_hours_at_complete (defaults to config.THRESHOLD).
+    default_rate: company cost_per_hour, used when no effective labor rate can be derived.
+    """
     return {
         "local_percent_of_quantity": lambda r: percent_of_quantity(
             r["estimated_quantity"], r["jtd_quantity"], r["unposted_quantity_excluded"]
@@ -231,7 +327,8 @@ def labor_specs():
         ),
 
         "local_projected_hours_at_complete": lambda r: projected_hours_at_complete(
-            r["labor_percent_complete"], r["estimated_hours"], r["jtd_hours"], r["tc_hours_excluded"]
+            r["labor_percent_complete"], r["estimated_hours"], r["jtd_hours"], r["tc_hours_excluded"],
+            threshold
         ),
 
         "local_earned_hours_over_under": lambda r: earned_hours_over_under(
@@ -280,6 +377,33 @@ def labor_specs():
             row["jtd_actual_dollars"],
             row["estimated_hours"]),
 
+
+        "local_erp_variance": lambda row: erp_variance(
+            row["projected_cost_erp"], row["current_estimated_cost"]),
+
+        "local_over_threshold": lambda row: over_threshold(
+            row["estimated_hours"], row["jtd_hours"], threshold),
+
+        "local_effective_rate": lambda row: effective_rate(
+            row["local_over_threshold"], row["estimated_hours"], row["jtd_hours"],
+            row["jtd_actual_cost"], row["current_estimated_cost"], default_rate),
+
+        "local_projected_cost_jsf": lambda row: projected_cost_jsf(
+            row["cost_type"], row["current_estimated_cost"], row["jtd_actual_cost"],
+            row["committed_cost_excluded"], row["local_projected_hours_at_complete"],
+            row["local_effective_rate"]),
+
+        "local_percent_of_estimated_cost": lambda row: percent_of_estimated_cost(
+            row["jtd_actual_cost"], row["committed_cost_excluded"],
+            row["tc_cost_excluded"], row["current_estimated_cost"]),
+
+# New Fields Added [3rd Dec 2026]
+        "local_project_cost_over_under": lambda row: project_cost_over_under(
+            row["local_projected_cost_jsf"], row["current_estimated_cost"]),
+
+        "local_tc_cost_excluded": lambda row: local_tc_cost_excluded(
+            row["tc_hours_excluded"], row["jtd_hours"], row["jtd_actual_cost"],
+            row["estimated_hours"], row["current_estimated_cost"], default_rate),
 
 # New Fields Added [29th May 2026]
         "local_projected_h_to_complete": lambda r: projected_to_complete(
