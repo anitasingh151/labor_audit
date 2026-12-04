@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import re
 import pandas as pd
-from config import TOLERANCE
+from config import THRESHOLD, TOLERANCE
 from labor_audit.labor import labor_specs
 from labor_audit.formulas import apply_formulae, compare_columns, convert_floats_to_int
 from utils.utils import clean_headers, ensure_columns, ensure_compare_columns, normalize_inclusions
@@ -27,18 +27,82 @@ def convert_all_floats_with_two_decimal(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _apply_json_field_mapping(df: pd.DataFrame, path: Path = _DUMMY_JSON_PATH) -> pd.DataFrame:
+# Cost-only checks: the input columns each one needs, and the output columns it adds.
+COST_CHECK_REQUIRED = {
+    "local_erp_variance": {"projected_cost_erp", "current_estimated_cost", "erp_variance"},
+    "local_projected_cost_jsf": {
+        "projected_cost_jsf", "current_estimated_cost", "jtd_actual_cost", "committed_cost_excluded",
+        "estimated_hours", "jtd_hours", "cost_type", "labor_percent_complete", "tc_hours_excluded",
+    },
+    "local_percent_of_estimated_cost": {
+        "percent_of_estimated_cost", "current_estimated_cost", "jtd_actual_cost",
+        "committed_cost_excluded", "tc_cost_excluded",
+    },
+    "local_project_cost_over_under": {
+        "projected_cost_over_(under)", "projected_cost_jsf", "current_estimated_cost",
+    },
+}
+COST_CHECK_REQUIRED["local_tc_cost_excluded"] = {
+    "tc_cost_excluded", "tc_hours_excluded", "jtd_hours", "jtd_actual_cost",
+    "estimated_hours", "current_estimated_cost",
+}
+# Over/under is built on local_projected_cost_jsf, so it also needs that check's inputs
+COST_CHECK_REQUIRED["local_project_cost_over_under"] |= COST_CHECK_REQUIRED["local_projected_cost_jsf"]
+COST_CHECK_COLS = {
+    "local_tc_cost_excluded": [
+        "local_tc_cost_excluded", "local_tc_cost_excluded__diff", "local_tc_cost_excluded__match",
+    ],
+    "local_erp_variance": [
+        "local_erp_variance", "local_erp_variance__diff", "local_erp_variance__match",
+    ],
+    "local_projected_cost_jsf": [
+        "local_over_threshold", "local_effective_rate",
+        "local_projected_cost_jsf", "local_projected_cost_jsf__diff", "local_projected_cost_jsf__match",
+    ],
+    "local_percent_of_estimated_cost": [
+        "local_percent_of_estimated_cost", "local_percent_of_estimated_cost__diff",
+        "local_percent_of_estimated_cost__match",
+    ],
+    "local_project_cost_over_under": [
+        "local_project_cost_over_under", "local_project_cost_over_under__diff",
+        "local_project_cost_over_under__match",
+    ],
+}
+
+
+def _total_row_index(df: pd.DataFrame) -> pd.Index:
+    """Index of the last row if it is the totals row (no job number and no cost type)."""
+    last = df.tail(1)
+    id_cols = [c for c in ["job_number", "cost_type"] if c in df.columns]
+    if not id_cols:
+        return last.index[:0]
+    return last.index[last[id_cols].isna().all(axis=1)]
+
+
+def _apply_company_config(df: pd.DataFrame, company_config) -> pd.DataFrame:
+    """Fill company_id / project_threshold from the selected company's config."""
+    if company_config is not None:
+        df["company_id"] = company_config.company_id
+        df["project_threshold"] = company_config.project_threshold
+    return df
+
+
+def _apply_json_field_mapping(df: pd.DataFrame, path: Path = _DUMMY_JSON_PATH, company_config=None) -> pd.DataFrame:
     """
     Enrich DataFrame fields based on JSON mappings.
+
+    When `company_config` (the selected company's settings) is given, the
+    company_id and project_threshold columns are filled from it for every row,
+    replacing whatever the static dummylist.json lookup produced.
     """
     try:
         raw = json.loads(path.read_text())
     except FileNotFoundError:
         print(f"[WARN] JSON config missing at {path}; skipping enrichment.")
-        return df
+        return _apply_company_config(df, company_config)
     except json.JSONDecodeError as exc:
         print(f"[WARN] Could not parse JSON config {path}: {exc}")
-        return df
+        return _apply_company_config(df, company_config)
 
     data = raw.get("data", [])
 
@@ -87,7 +151,7 @@ def _apply_json_field_mapping(df: pd.DataFrame, path: Path = _DUMMY_JSON_PATH) -
             df.at[i, "jtd_actual_dollars"] = df.at[i, "jtd_actual_dollars"] or 0
             df.at[i, "jtd_cost"] = df.at[i, "jtd_cost"] or 0
 
-    return df
+    return _apply_company_config(df, company_config)
 
 def main(args):
     df = pd.read_excel(args.input)
@@ -106,7 +170,8 @@ def main(args):
     )
 
     # 🔄 Apply JSON-based enrichment for company_code & cost_type matches
-    df = _apply_json_field_mapping(df)
+    company_config = getattr(args, "company_config", None)
+    df = _apply_json_field_mapping(df, company_config=company_config)
  
 
     possible_pairs = [
@@ -131,9 +196,27 @@ def main(args):
         # ------- Rules for the cost audit formulas------------------
         
         ("local_estimated_cost_per_hour", "percent_of_estimated_cost"),        
+        ("local_erp_variance", "erp_variance"),
+        ("local_projected_cost_jsf", "projected_cost_jsf"),
+        ("local_percent_of_estimated_cost", "percent_of_estimated_cost"),
+        ("local_project_cost_over_under", "projected_cost_over_(under)"),
+        ("local_tc_cost_excluded", "tc_cost_excluded"),
     ]
 
-    specs = labor_specs()
+    # Per-run project threshold: the selected company's, else the config.py default
+    threshold = company_config.project_threshold if company_config is not None else THRESHOLD
+    # Default labor rate = the selected company's cost_per_hour (0 when not supplied)
+    default_rate = (company_config.cost_per_hour if company_config is not None else None) or 0
+    print(f"Threshold used: {threshold:g}, default cost per hour: {default_rate:g}")
+    specs = labor_specs(threshold, default_rate)
+    # Cost-only checks: skip each one when the input lacks the columns it needs
+    active_checks = {name for name, req in COST_CHECK_REQUIRED.items() if req <= set(df.columns)}
+    for name, cols in COST_CHECK_COLS.items():
+        if name not in active_checks:
+            for col in cols:
+                specs.pop(col, None)
+    if "local_projected_cost_jsf" in active_checks and not default_rate:
+        print("[WARN] No cost_per_hour in company config: labor rows without a derivable rate project to 0.")
     df_calc = apply_formulae(df, specs)
 
     COMPARE_PAIRS = []
@@ -149,6 +232,11 @@ def main(args):
     df_cmp  = compare_columns(df_calc, COMPARE_PAIRS, tolerance=TOLERANCE)
 
     print("\n\n[DEBUG] After Compared columns:", list(df_cmp.columns))
+
+    # The totals row is not a real record: leave it out of the cost-only checks
+    total_idx = _total_row_index(df) if active_checks else df.index[:0]
+    for name in active_checks:
+        df_cmp.loc[total_idx, f"{name}__match"] = True
 
     # Identify mismatch rows across all match columns
     match_cols = [f"{a}__match" for a, _ in COMPARE_PAIRS if f"{a}__match" in df_cmp.columns]
@@ -168,16 +256,28 @@ def main(args):
 
     print("\n[SUMMARY]")
     for col in match_cols:
-        vc = df_cmp[col].value_counts(dropna=False)
+        values = df_cmp[col]
+        if col in {f"{name}__match" for name in active_checks}:
+            values = values.drop(index=total_idx)
+        vc = values.value_counts(dropna=False)
         print(f"{col}: {vc.to_dict()}")
     print(f"Rows total: {len(df_cmp)}, mismatches: {len(mismatches)}")
     
     mismatches = convert_all_floats_with_two_decimal(mismatches)
+    # Blank the cost-check cells on the totals row if it is listed because of other checks
+    blank_idx = mismatches.index.intersection(total_idx)
+    blank_cols = [c for name in active_checks for c in COST_CHECK_COLS[name] if c in mismatches.columns]
+    if len(blank_idx) and blank_cols:
+        mismatches[blank_cols] = mismatches[blank_cols].astype(object)
+        mismatches.loc[blank_idx, blank_cols] = None
     mismatches.to_excel(args.output, index=False)
     print(f"✅ Labor audit complete. {len(mismatches)} mismatches saved to {args.output}")
 
     # Export each focused sheet safely
     for sheet_name, col_list in FOCUSED_SHEETS.items():
+        if sheet_name in COST_CHECK_REQUIRED and sheet_name not in active_checks:
+            continue
+
         available_cols = [c for c in col_list if c in df_cmp.columns]
         if not available_cols:
             print(f"[WARN] Columns for '{sheet_name}' not found — skipped.")
@@ -192,6 +292,9 @@ def main(args):
 
         # Reorder to preserve your defined order
         focused_df = focused_df[col_list]
+
+        if sheet_name in active_checks:
+            focused_df = focused_df.drop(index=total_idx)
 
         focused_path = args.output.replace(".xlsx", f"_{sheet_name}.xlsx")
         focused_df.to_excel(focused_path, index=False)
@@ -368,6 +471,82 @@ FOCUSED_SHEETS = {
             "projected_cost_jsf",
             "current_estimated_cost",
             "variance_cost_per_hour"
+        ],
+
+        "local_erp_variance": [
+            "job_num_&_name",
+            "job_number",
+            "phase_description",
+            "cost_type",
+            "projected_cost_erp",
+            "current_estimated_cost",
+            "erp_variance",
+            "local_erp_variance",
+            "local_erp_variance__diff",
+            "local_erp_variance__match"
+        ],
+
+        "local_projected_cost_jsf": [
+            "job_num_&_name",
+            "job_number",
+            "phase_description",
+            "cost_type",
+            "estimated_hours",
+            "jtd_hours",
+            "current_estimated_cost",
+            "jtd_actual_cost",
+            "committed_cost_excluded",
+            "local_projected_hours_at_complete",
+            "local_over_threshold",
+            "local_effective_rate",
+            "projected_cost_jsf",
+            "local_projected_cost_jsf",
+            "local_projected_cost_jsf__diff",
+            "local_projected_cost_jsf__match"
+        ],
+
+        "local_percent_of_estimated_cost": [
+            "job_num_&_name",
+            "job_number",
+            "phase_description",
+            "cost_type",
+            "current_estimated_cost",
+            "jtd_actual_cost",
+            "committed_cost_excluded",
+            "tc_cost_excluded",
+            "percent_of_estimated_cost",
+            "local_percent_of_estimated_cost",
+            "local_percent_of_estimated_cost__diff",
+            "local_percent_of_estimated_cost__match"
+        ],
+
+        "local_project_cost_over_under": [
+            "job_num_&_name",
+            "job_number",
+            "phase_description",
+            "cost_type",
+            "local_projected_cost_jsf",
+            "current_estimated_cost",
+            "projected_cost_over_(under)",
+            "local_project_cost_over_under",
+            "local_project_cost_over_under__diff",
+            "local_project_cost_over_under__match"
+        ],
+
+        "local_tc_cost_excluded": [
+            "job_num_&_name",
+            "job_number",
+            "phase_description",
+            "cost_type",
+            "tc_hours_excluded",
+            "jtd_hours",
+            "jtd_actual_cost",
+            "estimated_hours",
+            "current_estimated_cost",
+            "tc_cost_excluded",
+            "local_tc_cost_excluded",
+            "local_tc_cost_excluded__diff",
+            "local_tc_cost_excluded__match"
         ],
 
         "local_percent_of_cost":[
