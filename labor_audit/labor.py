@@ -127,24 +127,18 @@ def local_percent_of_cost(jtd_actual_cost, current_estimated_cost):
     return (jtd_actual_cost / current_estimated_cost) * 100
 
 # COST Only, JSON Mapping is happening
-def actual_cost_per_hour(jtd_hours, jtd_actual_dollars, estimated_hours):
+def actual_cost_per_hour(jtd_hours, jtd_actual_cost):
     """
     Calculate actual cost per hour:
-    1. If jtd_hours == 0 OR jtd_actual_dollars == 0:
-        - If estimated_hours != 0: use (jtd_actual_dollars / estimated_hours)
+    1. If jtd_hours == 0 :
+        - use 0
     2. Else (both non-zero):
-        - If jtd_hours != 0: use (jtd_actual_dollars / jtd_hours)
-    """
-    if (jtd_hours == 0 or jtd_actual_dollars == 0):
-        if estimated_hours != 0:
-            return jtd_actual_dollars / estimated_hours
-        else:
-            return 0
+        -  use (jtd_actual_cost / jtd_hours)
+    """ 
+    if jtd_hours == 0:
+        return 0
     else:
-        if jtd_hours != 0:
-            return jtd_actual_dollars / jtd_hours
-        else:
-            return 0
+        return jtd_actual_cost / jtd_hours
 
 # ___________New Changes [29 May 2026]_________________
 def projected_to_complete(
@@ -374,8 +368,7 @@ def labor_specs(threshold=THRESHOLD, default_rate=0):
 
         "local_actual_cost_per_hour": lambda row: actual_cost_per_hour(
             row["jtd_hours"], 
-            row["jtd_actual_dollars"],
-            row["estimated_hours"]),
+            row["jtd_actual_cost"]),
 
 
         "local_erp_variance": lambda row: erp_variance(
