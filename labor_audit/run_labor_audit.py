@@ -195,7 +195,7 @@ def main(args):
         
         # ------- Rules for the cost audit formulas------------------
         
-        ("local_estimated_cost_per_hour", "percent_of_estimated_cost"),        
+        ("local_estimated_cost_per_hour", "estimated_cost/hour"),        
         ("local_erp_variance", "erp_variance"),
         ("local_projected_cost_jsf", "projected_cost_jsf"),
         ("local_percent_of_estimated_cost", "percent_of_estimated_cost"),
@@ -458,7 +458,7 @@ FOCUSED_SHEETS = {
             "cost_type",
             "estimated_hours",
             "current_estimated_cost",
-            "percent_of_estimated_cost",
+            "estimated_cost/hour",
             "local_estimated_cost_per_hour",
             "local_estimated_cost_per_hour__diff",
             "local_estimated_cost_per_hour__match"
