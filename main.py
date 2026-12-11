@@ -194,8 +194,8 @@ if __name__ == "__main__":
     os.makedirs(output_dir, exist_ok=True)
 
 
-    # Default output filename
-    output_filename = "labor_mismatches333.xlsx"
+    # Default output filename: labor_mismatches333.xlsx or cost_mismatches333.xlsx
+    output_filename = f"{report_type}_mismatches333.xlsx"
     args.output = os.path.join(output_dir, output_filename)
 
     print(f"🔎 Running Labor Audit for file: {args.input}")
