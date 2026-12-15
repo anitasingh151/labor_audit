@@ -272,12 +272,12 @@ def projected_cost_jsf(cost_type, current_estimated_cost, jtd_actual_cost, commi
 def percent_of_estimated_cost(jtd_actual_cost, committed_cost_excluded, tc_cost_excluded, current_estimated_cost):
     """
     If Estimated Cost = 0 -> 0
-    Else (JTD Actual Cost + Committed Cost + TC Cost) / Estimated Cost   (a ratio, not x100)
+    Else (JTD Actual Cost + Committed Cost + TC Cost) / Estimated Cost * 100
     """
     estimated = _num(current_estimated_cost)
     if estimated == 0:
         return 0
-    return (_num(jtd_actual_cost) + _num(committed_cost_excluded) + _num(tc_cost_excluded)) / estimated
+    return (_num(jtd_actual_cost) + _num(committed_cost_excluded) + _num(tc_cost_excluded)) / estimated * 100
 
 
 # COST Only
