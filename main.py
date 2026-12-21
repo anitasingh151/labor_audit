@@ -1,4 +1,5 @@
 import argparse
+import glob
 import os
 import sys
 from pathlib import Path
@@ -192,6 +193,13 @@ if __name__ == "__main__":
     report_type = "cost" if "cost" in os.path.basename(args.input).lower() else "labor"
     output_dir = os.path.join(output_dir, report_type)
     os.makedirs(output_dir, exist_ok=True)
+
+    # Start clean: remove previous result files of this report type from this folder only
+    for old_file in glob.glob(os.path.join(output_dir, f"{report_type}_mismatches333*.xlsx")):
+        try:
+            os.remove(old_file)
+        except OSError as e:
+            print(f"[WARN] Could not remove {old_file}: {e}")
 
 
     # Default output filename: labor_mismatches333.xlsx or cost_mismatches333.xlsx

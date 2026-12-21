@@ -234,9 +234,13 @@ def main(args):
     print("\n\n[DEBUG] After Compared columns:", list(df_cmp.columns))
 
     # The totals row is not a real record: leave it out of the cost-only checks
-    total_idx = _total_row_index(df) if active_checks else df.index[:0]
-    for name in active_checks:
-        df_cmp.loc[total_idx, f"{name}__match"] = True
+    # Footer (totals) row: no differences are calculated -> blank __diff, neutral __match
+    total_idx = _total_row_index(df)
+    for local_col, _ in COMPARE_PAIRS:
+        if f"{local_col}__diff" in df_cmp.columns:
+            df_cmp[f"{local_col}__diff"] = df_cmp[f"{local_col}__diff"].astype(object)
+            df_cmp.loc[total_idx, f"{local_col}__diff"] = None
+            df_cmp.loc[total_idx, f"{local_col}__match"] = True
 
     # Identify mismatch rows across all match columns
     match_cols = [f"{a}__match" for a, _ in COMPARE_PAIRS if f"{a}__match" in df_cmp.columns]
@@ -256,9 +260,7 @@ def main(args):
 
     print("\n[SUMMARY]")
     for col in match_cols:
-        values = df_cmp[col]
-        if col in {f"{name}__match" for name in active_checks}:
-            values = values.drop(index=total_idx)
+        values = df_cmp[col].drop(index=total_idx)
         vc = values.value_counts(dropna=False)
         print(f"{col}: {vc.to_dict()}")
     print(f"Rows total: {len(df_cmp)}, mismatches: {len(mismatches)}")
@@ -270,6 +272,9 @@ def main(args):
     if len(blank_idx) and blank_cols:
         mismatches[blank_cols] = mismatches[blank_cols].astype(object)
         mismatches.loc[blank_idx, blank_cols] = None
+    if mismatches.empty:
+        print("✅ Labor audit complete. All rows matched — no files generated.")
+        return
     mismatches.to_excel(args.output, index=False)
     print(f"✅ Labor audit complete. {len(mismatches)} mismatches saved to {args.output}")
 
@@ -295,6 +300,13 @@ def main(args):
 
         if sheet_name in active_checks:
             focused_df = focused_df.drop(index=total_idx)
+
+        # Only write a sheet that has its own mismatch (non-footer row with False/NaN match)
+        match_col = f"{sheet_name}__match"
+        if match_col in df_cmp.columns:
+            if df_cmp[match_col].drop(index=total_idx).fillna(False).all():
+                print(f"[INFO] '{sheet_name}': all rows matched — file not generated.")
+                continue
 
         focused_path = args.output.replace(".xlsx", f"_{sheet_name}.xlsx")
         focused_df.to_excel(focused_path, index=False)
